@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -185,6 +186,47 @@ func TestHTTPDefaultName(t *testing.T) {
 
 	ref.Release(context.TODO())
 	ref = nil
+}
+
+func TestHTTPFilenameTraversal(t *testing.T) {
+	t.Parallel()
+	ctx := context.TODO()
+
+	hs, err := newHTTPSource(t)
+	require.NoError(t, err)
+
+	prefixes := []string{"../", "../../", "sub/../../"}
+
+	files := map[string]httpserver.Response{}
+	for i := range prefixes {
+		files[fmt.Sprintf("/foo%d", i)] = httpserver.Response{
+			Etag:    identity.NewID(),
+			Content: []byte("content1"),
+		}
+	}
+	server := httpserver.NewTestServer(files)
+	defer server.Close()
+
+	for i, prefix := range prefixes {
+		name := "escape" + identity.NewID()
+		id := &HTTPIdentifier{URL: fmt.Sprintf("%s/foo%d", server.URL, i), Filename: prefix + name}
+
+		h, err := hs.Resolve(ctx, id, nil, nil)
+		require.NoError(t, err)
+
+		_, _, _, _, err = h.CacheKey(ctx, nil, 0)
+		require.NoError(t, err)
+
+		ref, err := h.Snapshot(ctx, nil)
+		require.NoError(t, err)
+
+		// the file must be written inside the snapshot, not next to it
+		dt, err := readFile(ctx, ref, name)
+		require.NoError(t, err, "filename %q", id.Filename)
+		require.Equal(t, []byte("content1"), dt)
+
+		require.NoError(t, ref.Release(context.TODO()))
+	}
 }
 
 func TestHTTPInvalidURL(t *testing.T) {
